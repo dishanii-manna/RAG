@@ -15,7 +15,7 @@ done
 
 echo "Ensuring Ollama models are available..."
 docker exec rag-ollama ollama pull nomic-embed-text 2>/dev/null || true
-LLM_MODEL="${OLLAMA_LLM_MODEL:-tinyllama}"
+LLM_MODEL="${OLLAMA_LLM_MODEL:-llama3.2}"
 docker exec rag-ollama ollama pull "$LLM_MODEL" 2>/dev/null || true
 
 echo ""
