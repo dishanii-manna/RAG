@@ -1,0 +1,31 @@
+services:
+  ollama:
+    image: ollama/ollama
+    container_name: rag-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_MAX_LOADED_MODELS=1
+      # Use memory-mapped loading so the model can load with less RAM (avoids OOM "signal: killed")
+      - OLLAMA_USE_MMAP=1
+    restart: unless-stopped
+
+  app:
+    build: .
+    container_name: rag-app
+    ports:
+      - "8000:8000"
+    environment:
+      - OLLAMA_HOST=http://ollama:11434
+      # tinyllama (~637MB) works with 2GB Docker RAM; for better quality use llama3.2 and set Docker memory to 4GB+
+      - OLLAMA_LLM_MODEL=llama3.2
+    depends_on:
+      - ollama
+    volumes:
+      - ./app:/app/app
+    restart: unless-stopped
+
+volumes:
+  ollama_data:

@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PDF RAG — Ask your documents</title>
+  <style>
+    :root {
+      --bg: #0f0f12;
+      --surface: #1a1a1f;
+      --border: #2d2d35;
+      --text: #e4e4e7;
+      --muted: #71717a;
+      --accent: #a78bfa;
+      --accent-hover: #c4b5fd;
+      --success: #34d399;
+      --error: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      font-family: "DM Sans", system-ui, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      margin: 0;
+      min-height: 100vh;
+      line-height: 1.6;
+    }
+    .container {
+      max-width: 640px;
+      margin: 0 auto;
+      padding: 2rem 1.5rem;
+    }
+    h1 {
+      font-size: 1.75rem;
+      font-weight: 600;
+      margin-bottom: 0.5rem;
+      background: linear-gradient(135deg, var(--text), var(--accent));
+      -webkit-background-clip: text;
+      -webkit-text-fill-color: transparent;
+      background-clip: text;
+    }
+    .subtitle {
+      color: var(--muted);
+      font-size: 0.95rem;
+      margin-bottom: 2rem;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.5rem;
+      margin-bottom: 1.5rem;
+    }
+    .card h2 {
+      font-size: 1rem;
+      font-weight: 600;
+      margin: 0 0 1rem 0;
+      color: var(--text);
+    }
+    label {
+      display: block;
+      font-size: 0.875rem;
+      color: var(--muted);
+      margin-bottom: 0.5rem;
+    }
+    input[type="text"],
+    input[type="file"] {
+      width: 100%;
+      padding: 0.75rem 1rem;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-size: 1rem;
+    }
+    input[type="file"] {
+      cursor: pointer;
+    }
+    button {
+      background: var(--accent);
+      color: var(--bg);
+      border: none;
+      padding: 0.75rem 1.25rem;
+      border-radius: 8px;
+      font-size: 1rem;
+      font-weight: 600;
+      cursor: pointer;
+      margin-top: 0.75rem;
+    }
+    button:hover {
+      background: var(--accent-hover);
+    }
+    button:disabled {
+      opacity: 0.6;
+      cursor: not-allowed;
+    }
+    .flex {
+      display: flex;
+      gap: 0.75rem;
+      align-items: flex-end;
+      flex-wrap: wrap;
+    }
+    .flex input[type="text"] { flex: 1; min-width: 200px; }
+    #status {
+      font-size: 0.875rem;
+      margin-top: 1rem;
+      padding: 0.5rem 0;
+    }
+    #status.success { color: var(--success); }
+    #status.error { color: var(--error); }
+    #answer {
+      white-space: pre-wrap;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem;
+      margin-top: 1rem;
+      min-height: 4rem;
+    }
+    #docId {
+      font-size: 0.8rem;
+      color: var(--muted);
+      margin-top: 0.5rem;
+    }
+    .hidden {
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>PDF RAG</h1>
+    <p class="subtitle">Upload a PDF and ask questions. The LLM runs locally in Docker.</p>
+
+    <div class="card">
+      <h2>1. Upload PDF</h2>
+      <form id="uploadForm">
+        <label for="file">Choose a PDF file</label>
+        <input type="file" id="file" name="file" accept=".pdf" required />
+        <button type="submit" id="uploadBtn">Upload</button>
+      </form>
+      <div id="uploadStatus" class="status"></div>
+      <div id="docId"></div>
+    </div>
+
+    <div class="card hidden" id="askCard">
+      <h2>2. Ask a question</h2>
+      <form id="askForm">
+        <label for="question">Your question (about the uploaded PDF)</label>
+        <div class="flex">
+          <input type="text" id="question" name="question" placeholder="e.g. What is the main conclusion?" required />
+          <button type="submit" id="askBtn">Ask</button>
+        </div>
+        <input type="hidden" id="docIdInput" name="doc_id" value="default" />
+      </form>
+      <div id="askStatus" class="status"></div>
+      <div id="answer"></div>
+    </div>
+  </div>
+
+  <script>
+    /*
+     * FLOW:
+     * 1. User sees "Upload PDF". After they pick a file and click Upload, we POST to /upload.
+     *    The server returns doc_id (and chunk count). We save doc_id in docIdInput and show the "Ask a question" section.
+     * 2. User types a question and clicks Ask. We POST to /ask with question + doc_id. The server
+     *    finds relevant chunks from that document and asks the LLM. We display the answer.
+     * The same doc_id keeps all questions tied to the PDF they uploaded.
+     */
+    const uploadForm = document.getElementById("uploadForm");
+    const uploadStatus = document.getElementById("uploadStatus");
+    const docIdDiv = document.getElementById("docId");
+    const docIdInput = document.getElementById("docIdInput");
+    const askForm = document.getElementById("askForm");
+    const askStatus = document.getElementById("askStatus");
+    const answerDiv = document.getElementById("answer");
+
+    /**
+     * Flow: Helper to show a status message (e.g. "Uploading…", "Done.", or an error).
+     * We set the element's text and optional CSS class (success = green, error = red).
+     */
+    function setStatus(el, msg, type) {
+      el.textContent = msg;
+      el.className = "status " + (type || "");
+    }
+
+    /**
+     * Flow: The server sometimes returns errors as JSON { detail: "..." }, sometimes as plain text.
+     * We read the response as text first, then try to parse as JSON. If it's not JSON (e.g. "Internal Server Error"),
+     * we wrap it in { detail: text } so the rest of the code can always show a message from data.detail.
+     */
+    async function parseResponse(r) {
+      const text = await r.text();
+      try {
+        return JSON.parse(text);
+      } catch {
+        return { detail: text || r.statusText || "Request failed" };
+      }
+    }
+
+    /**
+     * Flow: Step 1 — User clicked Upload. We send the selected PDF to POST /upload. On success we get
+     * doc_id and chunk count; we store doc_id in the hidden input (docIdInput) so every later question
+     * is sent with this doc_id. We also show the "Ask a question" card (askCard) so they can ask next.
+     */
+    uploadForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fileInput = document.getElementById("file");
+      const btn = document.getElementById("uploadBtn");
+      if (!fileInput.files.length) return;
+      btn.disabled = true;
+      setStatus(uploadStatus, "Uploading…", "");
+      answerDiv.textContent = "";
+      try {
+        const formData = new FormData();
+        formData.append("file", fileInput.files[0]);
+        const r = await fetch("/upload", { method: "POST", body: formData });
+        const data = await parseResponse(r);
+        if (!r.ok) throw new Error((Array.isArray(data.detail) ? data.detail[0]?.msg : data.detail) || "Upload failed");
+        docIdInput.value = data.doc_id;
+        docIdDiv.textContent = "Document ID: " + data.doc_id + " (" + data.chunks + " chunks)";
+        setStatus(uploadStatus, "Uploaded successfully. You can ask questions below.", "success");
+        document.getElementById("askCard").classList.remove("hidden");
+      } catch (err) {
+        setStatus(uploadStatus, err.message || "Upload failed", "error");
+      }
+      btn.disabled = false;
+    });
+
+    /**
+     * Flow: Step 2 — User typed a question and clicked Ask. We send the question and doc_id (from the
+     * upload step) to POST /ask. The server retrieves relevant chunks from that document and asks
+     * the LLM. We display the returned answer in answerDiv. Same doc_id = same document for every question.
+     */
+    askForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const question = document.getElementById("question").value.trim();
+      const btn = document.getElementById("askBtn");
+      btn.disabled = true;
+      setStatus(askStatus, "Thinking…", "");
+      answerDiv.textContent = "";
+      try {
+        const formData = new FormData();
+        formData.append("question", question);
+        formData.append("doc_id", docIdInput.value);
+        const r = await fetch("/ask", { method: "POST", body: formData });
+        const data = await parseResponse(r);
+        if (!r.ok) throw new Error((Array.isArray(data.detail) ? data.detail[0]?.msg : data.detail) || "Request failed");
+        answerDiv.textContent = data.answer;
+        setStatus(askStatus, "Done.", "success");
+      } catch (err) {
+        setStatus(askStatus, err.message || "Request failed", "error");
+      }
+      btn.disabled = false;
+    });
+  </script>
+</body>
+</html>

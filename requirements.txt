@@ -1,0 +1,6 @@
+fastapi==0.115.6
+uvicorn[standard]==0.32.1
+python-multipart==0.0.17
+pymupdf==1.25.1
+ollama==0.4.3
+chromadb==0.5.23
